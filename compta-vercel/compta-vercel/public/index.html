@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Compta Exchange</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f5f6f8;--card:#fff;--tx:#14171f;--mut:#6b7280;--ac:#4f46e5;--gn:#0f9d58;--rd:#d93025;--bd:#e3e5ea;--or:#c77700;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1015;--card:#181b23;--tx:#eceef3;--mut:#9097a6;--ac:#8b85ff;--gn:#38c477;--rd:#ff6b61;--bd:#2a2e39;--or:#f0a53a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1015;--card:#181b23;--tx:#eceef3;--mut:#9097a6;--ac:#8b85ff;--gn:#38c477;--rd:#ff6b61;--bd:#2a2e39;--or:#f0a53a;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.w{max-width:980px;margin:0 auto;padding:14px}
+h1{font-size:19px;margin:0}h2{font-size:15px;margin:0 0 10px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+nav{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:10px}
+nav button,.btn{border:1px solid var(--bd);background:var(--card);color:var(--tx);padding:8px 12px;border-radius:9px;font:inherit;cursor:pointer;white-space:nowrap}
+nav button.on,.btn.p{background:var(--ac);color:#fff;border-color:var(--ac)}
+.btn.s{padding:4px 8px;font-size:13px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px}
+.c{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
+.g .c{margin:0}
+.k{color:var(--mut);font-size:12px}.v{font-size:20px;font-weight:650}
+.pos{color:var(--gn)}.neg{color:var(--rd)}.mut{color:var(--mut)}
+.ov{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}
+th{color:var(--mut);font-weight:500}
+.f{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:3px}
+input,select,textarea{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px;width:100%}
+.al{border-left:4px solid var(--or);background:var(--card);padding:8px 12px;border-radius:8px;margin-bottom:8px;border:1px solid var(--bd);border-left:4px solid var(--or)}
+.tag{font-size:11px;padding:2px 7px;border-radius:99px;border:1px solid var(--bd)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.hide{display:none!important}
+</style></head><body><div class="w" id="app"></div>
+<script>
+const KEY="compta_exchange_v1";
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let S={entries:[],accounts:[],products:[],inbox:[],prices:{LTC:80,USDT:0.92,BTC:85000,ETH:3000,SOL:150},set:{fx:1.08,comm:8,expo:500,loss:200,cur:"EUR"}};
+let tab="dash",per="all",dbDoc=null,note="",pre=null,imported="";
+try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
+const TYPES={pp2c:"PayPal → Crypto",c2pp:"Crypto → PayPal",sale:"Vente produit",buy:"Achat/dépôt crypto",loss:"Perte",exp:"Dépense",wd:"Retrait PayPal",xfer:"Transfert wallet"};
+const ASSETS=()=>Object.keys(S.prices);
+const WAL=["Exodus","Bybit"];
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
+ clearTimeout(window._st);window._st=setTimeout(()=>api("state",{method:"POST",body:JSON.stringify(S)}).catch(()=>{}),600)}
+const cur=()=>S.set.cur;
+const conv=v=>cur()==="USD"?v*S.set.fx:v;
+const m=v=>new Intl.NumberFormat("fr-FR",{style:"currency",currency:cur(),maximumFractionDigits:2}).format(conv(v||0));
+const cl=v=>v>0.005?"pos":v<-0.005?"neg":"";
+const mc=v=>`<span class="${cl(v)}">${m(v)}</span>`;
+const num=id=>parseFloat(String(document.getElementById(id).value).replace(",","."))||0;
+const val=id=>document.getElementById(id).value.trim();
+const mf=()=>S.set.minfee==null?1:S.set.minfee;
+const feeOf=A=>Math.max(A*num("f_comm")/100,mf());
+
+/* moteur de calcul : coût moyen pondéré par crypto */
+function compute(){
+ const es=S.entries.slice().sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id);
+ const H={},W={},acc={};
+ S.accounts.forEach(a=>acc[a.name]=Number(a.init)||0);
+ const h=a=>H[a]||(H[a]={qty:0,basis:0,real:0});
+ es.forEach(e=>{
+  const x=h(e.asset||"-"),A=e.amount||0;e.comm=0;e.real=0;e.cost2=0;
+  const inflow=()=>{x.qty+=e.qty;x.basis+=A;W[e.asset+"|"+e.wallet]=(W[e.asset+"|"+e.wallet]||0)+e.qty};
+  if(e.type==="pp2c"){
+   const avg=x.qty>0?x.basis/x.qty:e.price;
+   e.real=e.qty*(e.price-avg);x.real+=e.real;x.qty-=e.qty;x.basis-=e.qty*avg;
+   W[e.asset+"|"+e.wallet]=(W[e.asset+"|"+e.wallet]||0)-e.qty;
+   e.comm=A-e.qty*e.price;e.p=e.comm+e.real-e.fee;
+   if(e.account in acc)acc[e.account]+=A;
+  }else if(e.type==="c2pp"){
+   inflow();e.comm=e.qty*e.price-A;e.p=e.comm-e.fee;
+   if(e.account in acc)acc[e.account]-=A;
+  }else if(e.type==="sale"){
+   e.p=A-e.cost-e.fee;
+   if(e.method==="crypto")inflow();else if(e.account in acc)acc[e.account]+=A;
+  }else if(e.type==="buy"){inflow();e.p=-e.fee}
+  else if(e.type==="loss"){e.p=-A;if(e.account in acc)acc[e.account]-=A}
+  else if(e.type==="exp"){e.p=-A}
+  else if(e.type==="xfer"){e.p=-e.fee;W[e.asset+"|"+e.wallet]=(W[e.asset+"|"+e.wallet]||0)-e.qty;W[e.asset+"|"+e.wallet2]=(W[e.asset+"|"+e.wallet2]||0)+e.qty}
+  else if(e.type==="wd"){e.p=0;if(e.account in acc)acc[e.account]-=A}
+ });
+ return{es,H,W,acc};
+}
+const today=()=>new Date().toISOString().slice(0,10);
+function inPer(d){if(per==="all")return true;const n=per==="today"?0:per==="7"?6:29;
+ const t=new Date();t.setDate(t.getDate()-n);return d>=t.toISOString().slice(0,10)}
+
+function render(){
+ const C=compute(),P=C.es.filter(e=>inPer(e.date));
+ const T={profit:0,vol:0,comm:0,loss:0,sales:0,exp:0,fee:0,real:0};
+ P.forEach(e=>{T.profit+=e.p||0;T.fee+=e.fee||0;
+  if(e.type==="pp2c"){T.vol+=e.amount;T.comm+=e.comm;T.real+=e.real}
+  if(e.type==="c2pp")T.comm+=e.comm;
+  if(e.type==="sale")T.sales+=e.p;if(e.type==="loss")T.loss+=e.amount;if(e.type==="exp")T.exp+=e.amount});
+ let unr=0,holdV=0;
+ Object.keys(C.H).forEach(a=>{if(a==="-")return;const x=C.H[a],pr=S.prices[a]||0;unr+=x.qty*pr-x.basis;holdV+=x.qty*pr});
+ const ppTot=Object.values(C.acc).reduce((a,b)=>a+b,0);
+ const frozen=S.accounts.reduce((a,b)=>a+(Number(b.frozen)||0),0);
+ const tabs={dash:"Dashboard",add:"+ Opération",log:"Journal",imp:"Import PayPal"+(S.inbox.length?" ("+S.inbox.length+")":""),crypto:"Crypto & P&L",pp:"Comptes PayPal",cli:"Clients",stock:"Stock",set:"Réglages"};
+ let h=`<div class="top"><h1>💱 Compta Exchange</h1><div class="row">
+ <select id="cur" style="width:auto"><option ${cur()==="EUR"?"selected":""}>EUR</option><option ${cur()==="USD"?"selected":""}>USD</option></select>
+ <button class="btn" id="exp">Export CSV</button></div></div>
+ <nav>${Object.entries(tabs).map(([k,v])=>`<button data-t="${k}" class="${tab===k?"on":""}">${v}</button>`).join("")}</nav>`;
+ if(tab==="dash")h+=dash(C,T,unr,holdV,ppTot,frozen);
+ if(tab==="add")h+=addForm();
+ if(tab==="log")h+=log(C);
+ if(tab==="imp")h+=imp();
+ if(tab==="crypto")h+=crypto(C,unr);
+ if(tab==="pp")h+=pp(C);
+ if(tab==="cli")h+=cli(C);
+ if(tab==="stock")h+=stock();
+ if(tab==="set")h+=settings();
+ $a.innerHTML=h;bind(C);
+}
+const $a=document.getElementById("app");
+
+function dash(C,T,unr,holdV,ppTot,frozen){
+ const pb=(id,l)=>`<button class="btn s ${per===id?"p":""}" data-p="${id}">${l}</button>`;
+ let al="";
+ if(ppTot>S.set.expo)al+=`<div class="al">⚠️ Exposition PayPal : ${m(ppTot)} (seuil ${m(S.set.expo)}). Retire ou convertis avant un lock.</div>`;
+ const ml=C.es.filter(e=>e.type==="loss"&&e.date>=today().slice(0,7)).reduce((a,e)=>a+e.amount,0);
+ if(ml>S.set.loss)al+=`<div class="al">⚠️ Pertes du mois : ${m(ml)} (seuil ${m(S.set.loss)}).</div>`;
+ S.accounts.filter(a=>a.status!=="ok").forEach(a=>al+=`<div class="al">🔒 Compte « ${esc(a.name)} » : ${esc(a.status)}${a.frozen?" · "+m(+a.frozen)+" bloqués":""}</div>`);
+ // graphique 14 jours
+ const days=[];for(let i=13;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);days.push(d.toISOString().slice(0,10))}
+ const vals=days.map(d=>C.es.filter(e=>e.date===d).reduce((a,e)=>a+(e.p||0),0));
+ const mx=Math.max(1,...vals.map(Math.abs));
+ const bars=vals.map((v,i)=>{const hh=Math.abs(v)/mx*55;return `<rect x="${i*30+4}" y="${v>=0?65-hh:65}" width="22" height="${Math.max(hh,1)}" rx="3" fill="${v>=0?"var(--gn)":"var(--rd)"}"><title>${days[i]} : ${m(v)}</title></rect><text x="${i*30+15}" y="132" font-size="9" text-anchor="middle" fill="var(--mut)">${days[i].slice(8)}</text>`}).join("");
+ return `<div class="row" style="margin-bottom:10px">${pb("today","Aujourd’hui")}${pb("7","7 j")}${pb("30","30 j")}${pb("all","Tout")}</div>${al}
+ <div class="g">
+ <div class="c"><div class="k">Bénéfice net</div><div class="v">${mc(T.profit)}</div></div>
+ <div class="c"><div class="k">Volume PayPal → crypto</div><div class="v">${m(T.vol)}</div></div>
+ <div class="c"><div class="k">Commissions/marges</div><div class="v">${mc(T.comm)}</div></div>
+ <div class="c"><div class="k">Ventes produits (marge)</div><div class="v">${mc(T.sales)}</div></div>
+ <div class="c"><div class="k">Gain/perte de cours réalisé</div><div class="v">${mc(T.real)}</div></div>
+ <div class="c"><div class="k">Pertes (locks…)</div><div class="v neg">${m(-T.loss)}</div></div>
+ <div class="c"><div class="k">Frais réseau + dépenses</div><div class="v neg">${m(-(T.fee+T.exp))}</div></div>
+ <div class="c"><div class="k">Plus/moins-value latente</div><div class="v">${mc(unr)}</div></div>
+ <div class="c"><div class="k">Crypto détenue</div><div class="v">${m(holdV)}</div></div>
+ <div class="c"><div class="k">Solde PayPal (total)</div><div class="v">${m(ppTot)}</div><div class="k">${frozen?m(frozen)+" bloqués":"rien de bloqué"}</div></div>
+ </div>
+ <div class="c"><h2>Bénéfice net par jour (14 derniers jours)</h2><div class="ov"><svg viewBox="0 0 424 138" style="min-width:420px;width:100%"><line x1="0" x2="424" y1="65" y2="65" stroke="var(--bd)"/>${bars}</svg></div></div>
+ <div class="c"><h2>Dernières opérations</h2>${tbl(C.es.slice(-5).reverse(),false)}</div>`;
+}
+function tbl(es,del){
+ if(!es.length)return `<div class="mut">Aucune opération.</div>`;
+ return `<div class="ov"><table><tr><th>Date</th><th>Type</th><th>Client</th><th>Montant</th><th>Crypto</th><th>Résultat</th>${del?"<th></th>":""}</tr>${es.map(e=>`<tr><td>${esc(e.date)}</td><td>${TYPES[e.type]}${e.cat?` <span class="tag">${esc(e.cat)}</span>`:""}</td><td>${esc(e.client||e.product||"")}</td><td>${m(e.amount)}</td><td>${e.qty&&e.asset?e.qty.toFixed(4)+" "+esc(e.asset):""}${e.wallet?` <span class="mut">${esc(e.wallet)}</span>`:""}</td><td>${mc(e.p||0)}</td>${del?`<td><button class="btn s" data-ed="${e.id}">✏️</button> <button class="btn s" data-del="${e.id}">✕</button></td>`:""}</tr>`).join("")}</table></div>`;
+}
+function log(C){return `<div class="c"><h2>Journal complet (${C.es.length})</h2>${tbl(C.es.slice().reverse(),true)}${note?`<div class="mut">${esc(note)}</div>`:""}</div>`}
+
+function addForm(){
+ const o=a=>a.map(x=>`<option>${esc(x)}</option>`).join("");
+ return `${pre?`<div class="al">${pre.id?"Modification d’une opération":"Transaction PayPal importée"} : vérifie les champs puis enregistre.</div>`:""}<div class="c"><h2>Nouvelle opération</h2><div class="f">
+ <label>Type<select id="f_type">${Object.entries(TYPES).map(([k,v])=>`<option value="${k}">${v}</option>`).join("")}</select></label>
+ <label>Date<input id="f_date" type="date" value="${today()}"></label>
+ <label>Devise saisie<select id="f_cur"><option ${cur()==="EUR"?"selected":""}>EUR</option><option ${cur()==="USD"?"selected":""}>USD</option></select></label>
+ <label data-s="pp2c c2pp sale loss">Client / pseudo<input id="f_client"></label>
+ <label data-s="pp2c c2pp sale loss wd">Compte PayPal<select id="f_acc"><option value="">—</option>${o(S.accounts.map(a=>a.name))}</select></label>
+ <label data-s="xfer">Vers wallet<input id="f_wal2" list="wl" value="Bybit"></label>
+ <label data-s="pp2c c2pp sale buy xfer">Wallet<input id="f_wal" list="wl" value="Exodus"><datalist id="wl">${o(WAL)}</datalist></label>
+ <label data-s="pp2c c2pp sale buy xfer">Crypto<select id="f_asset">${o(ASSETS())}</select></label>
+ <label id="l_amt">Montant<input id="f_amt" type="number" step="any"></label>
+ <label data-s="pp2c c2pp sale buy">Cours du moment<input id="f_price" type="number" step="any"></label>
+ <label data-s="pp2c c2pp sale buy xfer">Quantité crypto<input id="f_qty" type="number" step="any" placeholder="auto"></label>
+ <label data-s="pp2c">Ta commission %<input id="f_comm" type="number" step="any" value="${S.set.comm}"></label>
+ <label data-s="pp2c c2pp sale buy xfer">Frais réseau (à ta charge)<input id="f_fee" type="number" step="any" value="0"></label>
+ <label data-s="sale">Paiement reçu en<select id="f_meth"><option value="pp">PayPal</option><option value="crypto">Crypto</option></select></label>
+ <label data-s="sale">Produit (stock)<select id="f_prod"><option value="">— libre —</option>${o(S.products.map(p=>p.name))}</select></label>
+ <label data-s="sale">Nb d’unités<input id="f_units" type="number" value="1"></label>
+ <label data-s="sale">Coût d’achat (si libre)<input id="f_cost" type="number" step="any" value="0"></label>
+ <label data-s="loss">Cause<select id="f_cat">${o(["Compte locké","Chargeback","Scam","Erreur","Autre"])}</select></label>
+ <label>Note<input id="f_note"></label></div>
+ <div class="row" style="margin-top:10px"><button class="btn p" id="f_ok">Enregistrer</button><span class="mut" id="f_hint"></span></div></div>`;
+}
+const LAB={pp2c:"Montant payé par le client",c2pp:"Montant que TU envoies en PayPal",sale:"Prix de vente",buy:"Coût total (laisser vide = qté × cours)",loss:"Montant perdu",exp:"Montant dépensé",wd:"Montant retiré",xfer:"(non utilisé)"};
+function formLogic(ev){
+ const t=val("f_type");
+ document.querySelectorAll("[data-s]").forEach(l=>l.classList.toggle("hide",!l.dataset.s.split(" ").includes(t)));
+ document.getElementById("l_amt").firstChild.textContent=LAB[t];
+ const meth=val("f_meth");
+ if(t==="sale")document.getElementById("f_price").closest("label").classList.toggle("hide",meth!=="crypto"),
+  document.getElementById("f_qty").closest("label").classList.toggle("hide",meth!=="crypto"),
+  document.getElementById("f_asset").closest("label").classList.toggle("hide",meth!=="crypto"),
+  document.getElementById("f_wal").closest("label").classList.toggle("hide",meth!=="crypto");
+ const f=val("f_cur")==="USD"?S.set.fx:1,pr=S.prices[val("f_asset")]||0;
+ if(!ev||["f_type","f_cur","f_asset"].includes(ev.target.id))document.getElementById("f_price").value=(pr*f).toFixed(4);
+ let hint="";const a=num("f_amt"),p=num("f_price");
+ if(t==="pp2c"&&a&&p){const fe=Math.max(a*num("f_comm")/100,mf()*(val("f_cur")==="USD"?S.set.fx:1));hint=`≈ ${(Math.max(a-fe,0)/p).toFixed(6)} ${val("f_asset")} à envoyer · ta commission ${fe.toFixed(2)} ${val("f_cur")} (min ${mf()} €)`}
+ document.getElementById("f_hint").textContent=hint;
+}
+function submit(){
+ const t=val("f_type"),f=val("f_cur")==="USD"?1/S.set.fx:1,e={id:(pre&&pre.id)||Date.now(),wallet2:t==="xfer"?val("f_wal2"):"",type:t,date:val("f_date")||today(),client:val("f_client"),account:val("f_acc"),wallet:val("f_wal"),asset:val("f_asset"),method:val("f_meth"),cat:t==="loss"?val("f_cat"):"",note:val("f_note")};
+ let A=num("f_amt")*f,P=num("f_price")*f,Q=num("f_qty");e.fee=num("f_fee")*f;e.cost=0;
+ if(t==="pp2c"){if(!A||!P)return alert("Montant et cours requis.");if(!Q)Q=Math.max(A-feeOf(A),0)/P}
+ if(t==="c2pp"&&(!Q||!A))return alert("Quantité reçue et montant payé requis.");
+ if(t==="xfer"&&!Q)return alert("Quantité requise.");
+ if(t==="buy"){if(!Q||!P)return alert("Quantité et cours requis.");if(!A)A=Q*P}
+ if(t==="sale"){
+  if(e.method==="crypto"){if(!Q||!P)return alert("Quantité et cours requis.");if(!A)A=Q*P}
+  if(pre&&pre.product){const a=pre.product.split(" ×"),o=S.products.find(p=>p.name===a[0]);if(o)o.qty=(Number(o.qty)||0)+(parseFloat(a[1])||1)}
+  const pr=S.products.find(p=>p.name===val("f_prod")),u=num("f_units")||1;
+  if(pr){e.cost=pr.cost*u;e.product=pr.name+" ×"+u;pr.qty=(Number(pr.qty)||0)-u}else e.cost=num("f_cost")*f;
+ }
+ if(!["pp2c","c2pp","sale","buy","xfer"].includes(t)){e.asset="";e.wallet=""}
+ if(["loss","exp","wd"].includes(t)&&!A)return alert("Montant requis.");
+ e.amount=A;e.price=P;e.qty=Q;
+ if(t==="sale"&&e.method!=="crypto"){e.asset="";e.qty=0}
+ if(pre){if(pre.id)S.entries=S.entries.filter(x=>x.id!==pre.id);if(pre.inbox)S.inbox=S.inbox.filter(x=>x.i!==pre.inbox);e.ik=pre.ik||""}
+ S.entries.push(e);pre=null;save();tab="log";render();
+}
+function crypto(C,unr){
+ const rows=Object.keys(C.H).filter(a=>a!=="-").map(a=>{const x=C.H[a],pr=S.prices[a]||0;return `<tr><td>${esc(a)}</td><td>${x.qty.toFixed(4)}</td><td>${m(x.qty?x.basis/x.qty:0)}</td><td>${m(pr)}</td><td>${m(x.qty*pr)}</td><td>${mc(x.qty*pr-x.basis)}</td><td>${mc(x.real)}</td></tr>`}).join("");
+ const wr=Object.entries(C.W).map(([k,v])=>{const[a,w]=k.split("|");return `<tr><td>${esc(w||"—")}</td><td>${esc(a)}</td><td>${v.toFixed(4)}</td></tr>`}).join("");
+ return `<div class="c"><h2>Cours du moment (en EUR, automatiques)</h2><div class="f">${ASSETS().map(a=>`<label>${esc(a)}<input data-pr="${esc(a)}" type="number" step="any" value="${S.prices[a]}"></label>`).join("")}</div>
+ <div class="row" style="margin-top:8px"><input id="na" placeholder="Ajouter une crypto (ex: SOL)" style="max-width:220px"><button class="btn s" id="naok">Ajouter</button></div></div>
+ <div class="c"><h2>P&amp;L crypto (coût moyen pondéré)</h2><div class="ov"><table><tr><th>Crypto</th><th>Qté</th><th>Coût moyen</th><th>Cours</th><th>Valeur</th><th>Latent</th><th>Réalisé</th></tr>${rows||""}</table></div></div>
+ <div class="c"><h2>Répartition par wallet</h2><div class="ov"><table><tr><th>Wallet</th><th>Crypto</th><th>Qté</th></tr>${wr}</table></div></div>`;
+}
+function pp(C){
+ return `<div class="c"><h2>Comptes PayPal</h2><div class="ov"><table><tr><th>Compte</th><th>Solde départ</th><th>Solde calculé</th><th>État</th><th>Bloqué</th><th></th></tr>${S.accounts.map((a,i)=>`<tr><td>${esc(a.name)}</td><td><input data-a="${i}" data-k="init" type="number" value="${a.init||0}" style="width:90px"></td><td>${m(C.acc[a.name])}</td><td><select data-a="${i}" data-k="status">${["ok","limité","locké"].map(s=>`<option ${a.status===s?"selected":""}>${s}</option>`).join("")}</select></td><td><input data-a="${i}" data-k="frozen" type="number" value="${a.frozen||0}" style="width:90px"></td><td><button class="btn s" data-da="${i}">✕</button></td></tr>`).join("")}</table></div>
+ <div class="row" style="margin-top:8px"><input id="nac" placeholder="Nom du compte" style="max-width:220px"><button class="btn s" id="nacok">Ajouter</button></div>
+ <div class="mut" style="margin-top:6px">Le solde calculé suit tes opérations. Les montants s’affichent dans la devise choisie en haut.</div></div>`;
+}
+function cli(C){
+ const M={};C.es.forEach(e=>{if(!e.client)return;const c=M[e.client]||(M[e.client]={n:0,vol:0,p:0,loss:0});
+  if(e.type==="pp2c"){c.n++;c.vol+=e.amount}if(e.type==="loss")c.loss+=e.amount;c.p+=e.p||0});
+ const rows=Object.entries(M).sort((a,b)=>b[1].vol-a[1].vol).map(([k,c])=>{const r=c.vol?c.loss/c.vol*100:(c.loss?100:0);return `<tr><td>${esc(k)}</td><td>${c.n}</td><td>${m(c.vol)}</td><td>${mc(c.p)}</td><td>${m(c.loss)}</td><td>${r>0?`<span class="tag neg">${r.toFixed(0)} % ${r>=20?"⚠️ risque":""}</span>`:'<span class="tag">0 %</span>'}</td></tr>`}).join("");
+ return `<div class="c"><h2>Fiches clients</h2><div class="ov"><table><tr><th>Client</th><th>Échanges</th><th>Volume</th><th>Résultat</th><th>Pertes liées</th><th>Taux de perte</th></tr>${rows}</table></div>${rows?"":'<div class="mut">Renseigne le champ client dans tes opérations.</div>'}</div>`;
+}
+function stock(){
+ return `<div class="c"><h2>Stock produits digitaux</h2><div class="ov"><table><tr><th>Produit</th><th>Stock</th><th>Coût unitaire</th><th>Valeur</th><th></th></tr>${S.products.map((p,i)=>`<tr><td>${esc(p.name)}</td><td><input data-sp="${i}" data-k="qty" type="number" value="${p.qty}" style="width:80px"></td><td><input data-sp="${i}" data-k="cost" type="number" step="any" value="${conv(p.cost).toFixed(2)}" style="width:90px"> ${cur()}</td><td>${m(p.qty*p.cost)}</td><td><button class="btn s" data-dp="${i}">✕</button></td></tr>`).join("")}</table></div>
+ <div class="f" style="margin-top:10px"><label>Produit<input id="np" placeholder="Nitro 1 mois"></label><label>Quantité<input id="npq" type="number" value="1"></label><label>Coût unitaire (${cur()})<input id="npc" type="number" step="any"></label></div>
+ <button class="btn p" id="npok" style="margin-top:8px">Ajouter au stock</button></div>`;
+}
+function settings(){
+ return `<div class="c"><h2>Réglages</h2><div class="f">
+ <label>Taux 1 EUR = ? USD<input id="s_fx" type="number" step="any" value="${S.set.fx}"></label>
+ <label>Commission par défaut %<input id="s_comm" type="number" step="any" value="${S.set.comm}"></label>
+ <label>Alerte exposition PayPal (EUR)<input id="s_expo" type="number" value="${S.set.expo}"></label>
+ <label>Alerte pertes/mois (EUR)<input id="s_loss" type="number" value="${S.set.loss}"></label>
+ <label>Commission minimum PayPal→crypto (EUR)<input id="s_minfee" type="number" step="any" value="${mf()}"></label></div>
+ <div class="row" style="margin-top:10px"><button class="btn p" id="s_ok">Enregistrer</button><button class="btn" id="s_th">Thème clair/sombre</button><button class="btn" id="bk">Sauvegarde JSON</button><label class="btn" style="flex-direction:row;color:var(--tx)">Restaurer<input type="file" id="rest" accept=".json" style="display:none"></label><button class="btn" id="s_rst" style="color:var(--rd)">Tout effacer</button></div>
+ <div class="mut" style="margin-top:8px">Les montants sont stockés en EUR et convertis à l’affichage. Les cours se mettent à jour toutes les minutes (CoinGecko).</div></div>`;
+}
+function fill(e){const g=(i,v)=>{if(v!==undefined&&v!==null&&v!=="")document.getElementById(i).value=v};
+ g("f_type",e.type);formLogic();g("f_cur","EUR");g("f_date",e.date);g("f_client",e.client);g("f_acc",e.account);g("f_wal",e.wallet);g("f_wal2",e.wallet2);g("f_asset",e.asset);g("f_amt",e.amount);g("f_price",e.price);g("f_qty",e.qty);g("f_fee",e.fee);g("f_meth",e.method);g("f_cost",e.cost);g("f_cat",e.cat);g("f_note",e.note);
+ if(e.product){const n=e.product.split(" ×");g("f_prod",n[0]);g("f_units",n[1])}
+ if(e.type==="pp2c"&&e.id&&e.amount)g("f_comm",(e.comm/e.amount*100).toFixed(2));
+ formLogic({target:{id:"x"}})}
+function imp(){return `<div class="c"><h2>Importer l’activité PayPal</h2><div class="mut">PayPal → Activité → Rapports → Activité (CSV, toutes les colonnes). Chaque ligne arrive ici et tu la classes en un clic : le formulaire se pré-remplit. Les doublons sont ignorés.</div><button class="btn p" id="ppsync" style="margin:8px 8px 0 0">Sync PayPal (30 derniers jours)</button><input type="file" id="ppcsv" accept=".csv,text/csv" style="margin-top:8px">${imported?`<div class="mut" style="margin-top:6px">${esc(imported)}</div>`:""}</div>
+<div class="c"><h2>À classer (${S.inbox.length})</h2>${S.inbox.length?`<div class="ov"><table><tr><th>Date</th><th>Nom</th><th>Type</th><th>Statut</th><th>Brut</th><th>Net</th><th>Classer</th></tr>${S.inbox.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(x=>`<tr><td>${esc(x.date)}</td><td>${esc(x.name)}</td><td>${esc(x.type)}</td><td>${esc(x.status)}</td><td>${mc(x.g)}</td><td>${m(x.n)}</td><td>${[[x.g>0?"pp2c":"c2pp","Échange"],["sale","Vente"],["loss","Perte"],["wd","Retrait"],["skip","Ignorer"]].map(([t,l])=>`<button class="btn s" data-ib="${x.i}|${t}">${l}</button>`).join(" ")}</td></tr>`).join("")}</table></div>`:'<div class="mut">Rien à classer.</div>'}</div>`}
+function parseCsv(t){t=t.replace(/^\uFEFF/,"");const l=t.split("\n")[0],d=(l.match(/;/g)||[]).length>(l.match(/,/g)||[]).length?";":",",R=[];let r=[],c="",q=0;
+ for(let i=0;i<t.length;i++){const ch=t[i];if(q){if(ch==='"'){if(t[i+1]==='"'){c+='"';i++}else q=0}else c+=ch}else if(ch==='"')q=1;else if(ch===d){r.push(c);c=""}else if(ch==="\n"||ch==="\r"){if(ch==="\r"&&t[i+1]==="\n")i++;r.push(c);c="";if(r.length>1||r[0])R.push(r);r=[]}else c+=ch}
+ if(c||r.length){r.push(c);R.push(r)}return R}
+function pnum(s){s=String(s||"").replace(/[\s\u00a0\u202f]/g,"");if(/,/.test(s)&&/\./.test(s))s=s.lastIndexOf(",")>s.lastIndexOf(".")?s.replace(/\./g,"").replace(",","."):s.replace(/,/g,"");else s=s.replace(",",".");return parseFloat(s)||0}
+async function readCsv(f){if(!f)return;const R=parseCsv(await f.text()),H=R[0].map(x=>x.trim().toLowerCase()),ix=re=>H.findIndex(x=>re.test(x));
+ const c={d:ix(/^date/),n:ix(/^(nom|name)$/),t:ix(/^(type|description)/),s:ix(/^(statut|status|état)/),cu:ix(/^(devise|currency)/),g:ix(/^(brut|gross)/),nt:ix(/^net/),id:ix(/transaction/)};
+ if(c.d<0||c.g<0){imported="Colonnes introuvables (Date, Brut…). Exporte le rapport CSV avec toutes les colonnes.";return render()}
+ let n=0;const seen=new Set(S.inbox.map(x=>x.k).concat(S.entries.map(e=>e.ik).filter(Boolean)));
+ R.slice(1).forEach(r=>{if(!r[c.d])return;let d=r[c.d].trim();const m2=d.match(/^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})/);d=m2?m2[3]+"-"+m2[2].padStart(2,"0")+"-"+m2[1].padStart(2,"0"):d.slice(0,10);
+  const cu=(r[c.cu]||"EUR").trim().toUpperCase(),fx=cu==="USD"?1/S.set.fx:1,g=pnum(r[c.g])*fx,nt=c.nt>=0?pnum(r[c.nt])*fx:g,k=[d,r[c.n],r[c.g],c.nt>=0?r[c.nt]:"",c.id>=0?r[c.id]:""].join("~");
+  if(seen.has(k)||!g)return;seen.add(k);S.inbox.push({i:Date.now()*1000+n,k,date:d,name:(r[c.n]||"").trim(),type:(r[c.t]||"").trim(),status:c.s>=0?(r[c.s]||"").trim():"",g,n:nt,cu});n++});
+ imported=n+" transaction(s) importée(s).";save();render()}
+async function backup(){try{const d=await claude.use("downloads");await d.save({filename:"compta-backup.json",data:JSON.stringify(S)})}catch(e){alert("Téléchargement indisponible ici.")}}
+async function restore(f){if(!f)return;try{const o=JSON.parse(await f.text());if(!o.entries)throw 0;if(!confirm("Remplacer toutes les données ?"))return;S=Object.assign(S,o);save();render()}catch(e){alert("Fichier invalide.")}}
+function bind(C){
+ const q=(s,f)=>document.querySelectorAll(s).forEach(f);
+ q("nav button",b=>b.onclick=()=>{pre=null;tab=b.dataset.t;render()});
+ q("[data-p]",b=>b.onclick=()=>{per=b.dataset.p;render()});
+ document.getElementById("cur").onchange=e=>{S.set.cur=e.target.value;save();render()};
+ document.getElementById("exp").onclick=()=>exportCsv(C);
+ q("[data-ed]",b=>b.onclick=()=>{pre=S.entries.find(e=>e.id==b.dataset.ed);tab="add";render()});
+ q("[data-ib]",b=>b.onclick=()=>{const[i,ty]=b.dataset.ib.split("|"),it=S.inbox.find(x=>String(x.i)===i);if(!it)return;if(ty==="skip"){S.inbox=S.inbox.filter(x=>x!==it);save();return render()}
+  const ab=ty==="sale"||ty==="loss"?Math.abs(it.n):Math.abs(it.g);
+  pre={inbox:it.i,ik:it.k,type:ty,date:it.date,client:it.name,amount:ab,price:S.prices.LTC||0,asset:"LTC",note:"PayPal "+it.type};tab="add";render()});
+ const pf=document.getElementById("ppcsv");if(pf)pf.onchange=()=>readCsv(pf.files[0]);const ps=document.getElementById("ppsync");if(ps)ps.onclick=syncPP;
+ const bk=document.getElementById("bk");if(bk)bk.onclick=backup;
+ const rf=document.getElementById("rest");if(rf)rf.onchange=()=>restore(rf.files[0]);
+ q("[data-del]",b=>b.onclick=()=>{if(confirm("Supprimer cette opération ?")){S.entries=S.entries.filter(e=>e.id!=b.dataset.del);save();render()}});
+ q("[data-pr]",i=>i.onchange=()=>{S.prices[i.dataset.pr]=parseFloat(i.value)||0;save();render()});
+ const na=document.getElementById("naok");if(na)na.onclick=()=>{const a=val("na").toUpperCase();if(a&&!(a in S.prices)){S.prices[a]=0;save();render()}};
+ q("[data-a]",i=>i.onchange=()=>{S.accounts[i.dataset.a][i.dataset.k]=i.dataset.k==="status"?i.value:parseFloat(i.value)||0;save();render()});
+ q("[data-da]",b=>b.onclick=()=>{S.accounts.splice(b.dataset.da,1);save();render()});
+ const nc=document.getElementById("nacok");if(nc)nc.onclick=()=>{const n=val("nac");if(n){S.accounts.push({name:n,init:0,status:"ok",frozen:0});save();render()}};
+ q("[data-sp]",i=>i.onchange=()=>{const p=S.products[i.dataset.sp];p[i.dataset.k]=i.dataset.k==="cost"?(parseFloat(i.value)||0)/(cur()==="USD"?S.set.fx:1):parseFloat(i.value)||0;save();render()});
+ q("[data-dp]",b=>b.onclick=()=>{S.products.splice(b.dataset.dp,1);save();render()});
+ const np=document.getElementById("npok");if(np)np.onclick=()=>{const n=val("np");if(n){S.products.push({name:n,qty:num("npq"),cost:num("npc")/(cur()==="USD"?S.set.fx:1)});save();render()}};
+ const so=document.getElementById("s_ok");if(so)so.onclick=()=>{S.set.fx=num("s_fx")||1.08;S.set.comm=num("s_comm");S.set.expo=num("s_expo");S.set.loss=num("s_loss");S.set.minfee=num("s_minfee");save();render()};
+ const th=document.getElementById("s_th");if(th)th.onclick=()=>{const r=document.documentElement,d=getComputedStyle(r).colorScheme==="dark";r.setAttribute("data-theme",d?"light":"dark")};
+ const rs=document.getElementById("s_rst");if(rs)rs.onclick=()=>{if(confirm("Effacer TOUTES les données ?")){S.entries=[];S.accounts=[];S.products=[];save();render()}};
+ if(tab==="add"){["f_type","f_cur","f_asset","f_meth","f_amt","f_comm","f_price"].forEach(id=>document.getElementById(id).oninput=formLogic);
+  document.getElementById("f_ok").onclick=submit;formLogic();if(pre)fill(pre)}
+}
+async function exportCsv(C){
+ const rows=[["date","type","client","compte","wallet","crypto","qte","cours_eur","montant_eur","commission_eur","frais_eur","resultat_eur","cause","note"]];
+ C.es.forEach(e=>rows.push([e.date,TYPES[e.type],e.client||"",e.account||"",e.wallet||"",e.asset||"",e.qty||0,e.price||0,e.amount||0,(e.comm||0).toFixed(2),(e.fee||0).toFixed(2),(e.p||0).toFixed(2),e.cat||"",e.note||""]));
+ const csv=rows.map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(",")).join("\n");
+ try{const d=window.claude&&await claude.use("downloads");if(!d)throw 0;await d.save({filename:"compta-exchange.csv",data:csv})}
+ catch(e){note="Export indisponible ici : le téléchargement n’est pas autorisé pour ce viewer.";render()}
+}
+render();
+/* ===== version hébergée : API Vercel + Supabase, cours auto, sync PayPal ===== */
+let PW=localStorage.getItem("pw")||"";
+async function api(p,o={}){const r=await fetch("/api/"+p,Object.assign({headers:{"x-pass":PW,"content-type":"application/json"}},o));
+ if(r.status===401){PW=prompt("Mot de passe")||"";localStorage.setItem("pw",PW);return api(p,o)}
+ if(!r.ok)throw new Error(await r.text());return r.json()}
+const CG={LTC:"litecoin",BTC:"bitcoin",ETH:"ethereum",SOL:"solana",USDT:"tether"};
+async function prices(){try{const k=Object.keys(S.prices).filter(a=>CG[a]);
+ const j=await(await fetch("https://api.coingecko.com/api/v3/simple/price?ids="+k.map(a=>CG[a]).join(",")+"&vs_currencies=eur")).json();
+ k.forEach(a=>{if(j[CG[a]])S.prices[a]=j[CG[a]].eur});if(tab!=="add")render()}catch(e){}}
+async function syncPP(){try{const L=await api("paypal?days=30");
+ const seen=new Set(S.inbox.map(x=>x.k).concat(S.entries.map(e=>e.ik).filter(Boolean)));let n=0;
+ L.forEach(t=>{if(seen.has(t.k))return;seen.add(t.k);const fx=t.cu==="USD"?1/S.set.fx:1;
+  S.inbox.push({i:Date.now()*1000+n,k:t.k,date:t.date,name:t.name,type:t.type,status:t.status,g:t.g*fx,n:t.n*fx,cu:t.cu});n++});
+ imported=n+" nouvelle(s) transaction(s) PayPal.";save();render()}catch(e){imported="Erreur sync : "+e.message;render()}}
+(async()=>{try{const d=await api("state");if(d&&d.entries)S=Object.assign(S,d)}catch(e){}
+ render();prices();setInterval(prices,60000)})();
+</script></body></html>
